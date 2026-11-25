@@ -46,6 +46,31 @@ describe("judgeReply", () => {
   });
 });
 
+describe("runtime status notices", () => {
+  const notice = "↪️ Model Fallback: opencode-go/mimo-v2.6-flash (selected opencode-go/deepseek-v4.1-flash; timeout)";
+
+  it.each([
+    notice,
+    "↪️ Model Fallback cleared: opencode-go/deepseek-v4.1-flash (was opencode-go/mimo-v2.6-flash)",
+    "↪️ Retried on opencode-go/mimo-v2.6-flash",
+    "↪ Model Fallback: a/b (selected c/d; timeout)",
+  ])("drops %s without treating the turn as failed", (text) => {
+    expect(judgeReply({ text })).toBe("drop");
+  });
+
+  it("drops a flagged notice whatever its wording", () => {
+    expect(judgeReply({ text: "something new", isFallbackNotice: true })).toBe("drop");
+    expect(judgeReply({ text: "something new", isStatusNotice: true })).toBe("drop");
+  });
+
+  it.each(["Kami punya model fallback untuk itu.", "↪️ Lanjut ke langkah berikutnya", `${notice}\nIni jawabannya.`])(
+    "still sends an answer: %s",
+    (text) => {
+      expect(judgeReply({ text })).toBe("send");
+    },
+  );
+});
+
 describe("failure tracker", () => {
   it("returns a recorded failure once", () => {
     const t = createFailureTracker();

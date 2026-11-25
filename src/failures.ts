@@ -54,20 +54,36 @@ export function looksLikeHostNotice(text: string | undefined): boolean {
   return HOST_NOTICE_FRAGMENTS.some((f) => lower.includes(f));
 }
 
+/**
+ * Status lines the runtime sends next to a normal answer when it switches models (OpenClaw
+ * 2026.11.8, `buildFallbackNotice` and friends). The payload is flagged `isFallbackNotice`; the
+ * text rule is for paths where the flag was stripped. Only a lone line starting with the arrow
+ * counts, so an answer that merely mentions a fallback is still sent.
+ */
+const STATUS_LINE = /^\s*↪\uFE0F?\s*(model fallback|retried on)\b[^\n]*$/iu;
+
+export function looksLikeStatusNotice(text: string | undefined): boolean {
+  return typeof text === "string" && STATUS_LINE.test(text.trim());
+}
+
 export interface ReplyPayloadFlags {
   text?: string;
   isError?: boolean;
   isReasoning?: boolean;
   isCommentary?: boolean;
   isCompactionNotice?: boolean;
+  isFallbackNotice?: boolean;
+  isStatusNotice?: boolean;
 }
 
 export type ReplyVerdict = "send" | "drop" | "fail";
 
 /** What to do with a reply on its way to a customer. */
 export function judgeReply(payload: ReplyPayloadFlags): ReplyVerdict {
-  // Reasoning, tool commentary and compaction notices are internal. Drop them silently.
+  // Reasoning, tool commentary and runtime status notices are internal. Drop them silently: a
+  // model fallback is not a failure, the real answer arrives separately.
   if (payload.isReasoning || payload.isCommentary || payload.isCompactionNotice) return "drop";
+  if (payload.isFallbackNotice || payload.isStatusNotice || looksLikeStatusNotice(payload.text)) return "drop";
   // Errors must never reach a customer. They become a handoff instead.
   if (payload.isError || looksLikeHostNotice(payload.text)) return "fail";
   return "send";
