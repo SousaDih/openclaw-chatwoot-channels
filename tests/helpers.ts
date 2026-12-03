@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { ChatwootClient } from "../src/chatwoot-client.js";
+import type { ChatwootClient, ListedMessage } from "../src/chatwoot-client.js";
 import { resolveChatwootConfig } from "../src/config.js";
 import { createDedupeStore } from "../src/dedupe.js";
 import { createHumanContextStore } from "../src/human-context.js";
@@ -77,7 +77,7 @@ export interface FakeClient extends ChatwootClient {
   calls: Array<{ op: string; args: unknown[] }>;
 }
 
-export function fakeClient(failOn: string[] = []): FakeClient {
+export function fakeClient(failOn: string[] = [], listed: ListedMessage[] = []): FakeClient {
   const calls: FakeClient["calls"] = [];
   let nextMessageId = 5000;
   const op =
@@ -89,6 +89,7 @@ export function fakeClient(failOn: string[] = []): FakeClient {
     };
   return {
     calls,
+    listMessages: op("listMessages", () => listed) as ChatwootClient["listMessages"],
     sendMessage: op("sendMessage", () => ({ id: ++nextMessageId })) as ChatwootClient["sendMessage"],
     setStatus: op("setStatus", () => undefined) as ChatwootClient["setStatus"],
     addLabels: op("addLabels", () => undefined) as ChatwootClient["addLabels"],

@@ -29,6 +29,21 @@ describe("createChatwootClient", () => {
     expect(JSON.parse(init.body as string)).toEqual({ content: "hai", message_type: "outgoing", private: false });
   });
 
+  it("lists messages with a plain GET and keeps only the fields it needs", async () => {
+    const f = vi.fn(async () =>
+      res(200, { meta: {}, payload: [{ id: 7, message_type: 1, private: false, content: "x" }, { id: 8, message_type: 0 }, { content: "no id" }] }),
+    );
+    const out = await client(f as unknown as typeof fetch).listMessages(42);
+    expect(out).toEqual([
+      { id: 7, messageType: 1, private: false },
+      { id: 8, messageType: 0, private: false },
+    ]);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://chat.example.com/api/v1/accounts/3/conversations/42/messages");
+    expect(init.method).toBe("GET");
+    expect(init.body).toBeUndefined();
+  });
+
   it("sends private notes", async () => {
     const f = vi.fn(async () => res(200, { id: 1 }));
     await client(f as unknown as typeof fetch).sendMessage(42, "catatan", { private: true });

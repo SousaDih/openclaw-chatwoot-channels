@@ -500,9 +500,44 @@ describe("delivery", () => {
 
   it("hands the conversation to a human when the agent finishes without sending anything", async () => {
     const { deps } = await run(async () => {});
-    expect(ops(deps.client)[0]).toBe("setStatus");
+    expect(ops(deps.client)).toEqual(["listMessages", "setStatus", "sendMessage", "sendMessage", "addLabels"]);
     expect(deps.client.calls.find((c) => c.op === "setStatus")?.args).toEqual([42, "open"]);
     expect(JSON.stringify(deps.client.calls)).toContain("agent produced no reply");
+  });
+
+  describe("replies sent outside the plugin", () => {
+    // The customer's message is 1001 (see payload()).
+    it("does not hand off when the agent already answered through the Chatwoot API", async () => {
+      const client = fakeClient([], [
+        { id: 1001, messageType: 0, private: false },
+        { id: 1002, messageType: 1, private: false },
+      ]);
+      const { deps } = await run(async () => {}, payload(), { client });
+      expect(ops(deps.client)).toEqual(["listMessages"]);
+      expect(deps.log.warn).toHaveBeenCalledWith(expect.stringContaining("message 1002 was already sent"));
+    });
+
+    it.each([
+      ["an older answer", { id: 999, messageType: 1, private: false }],
+      ["a private note", { id: 1002, messageType: 1, private: true }],
+      ["an activity line", { id: 1002, messageType: 2, private: false }],
+      ["a newer customer message", { id: 1002, messageType: 0, private: false }],
+    ])("still hands off when the only later message is %s", async (_name, message) => {
+      const client = fakeClient([], [message]);
+      const { deps } = await run(async () => {}, payload(), { client });
+      expect(ops(deps.client)).toContain("setStatus");
+      expect(JSON.stringify(deps.client.calls)).toContain("agent produced no reply");
+    });
+
+    it("hands off when the messages cannot be read", async () => {
+      const { deps } = await run(async () => {}, payload(), { client: fakeClient(["listMessages"]) });
+      expect(ops(deps.client)).toContain("setStatus");
+    });
+
+    it("does not look when the agent answered normally", async () => {
+      const { deps } = await run(async (_j, deliver) => deliver({ text: "Halo Kak" }));
+      expect(ops(deps.client)).not.toContain("listMessages");
+    });
   });
 
   it("counts a media-only reply as an answer", async () => {

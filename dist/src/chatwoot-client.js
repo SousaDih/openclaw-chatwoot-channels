@@ -44,7 +44,7 @@ export function createChatwootClient(opts) {
                 const res = await doFetch(`${root}${path}`, {
                     method,
                     headers: { "content-type": "application/json", api_access_token: opts.apiToken },
-                    body: JSON.stringify(body),
+                    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                     signal: AbortSignal.timeout(timeoutMs),
                     // The token is a custom header, which fetch does not strip on a cross-origin redirect,
                     // so a redirect could hand it to another host. Chatwoot's API does not redirect.
@@ -75,6 +75,21 @@ export function createChatwootClient(opts) {
         throw lastError instanceof Error ? lastError : new Error(String(lastError));
     }
     return {
+        async listMessages(conversationId) {
+            const res = (await request("GET", `/conversations/${conversationId}/messages`, undefined));
+            const list = Array.isArray(res.payload) ? res.payload : [];
+            const out = [];
+            for (const m of list) {
+                if (typeof m !== "object" || m === null)
+                    continue;
+                const r = m;
+                if (typeof r["id"] !== "number")
+                    continue;
+                const t = r["message_type"];
+                out.push({ id: r["id"], messageType: typeof t === "number" || typeof t === "string" ? t : undefined, private: r["private"] === true });
+            }
+            return out;
+        },
         async sendMessage(conversationId, content, o) {
             const res = (await request("POST", `/conversations/${conversationId}/messages`, {
                 content,

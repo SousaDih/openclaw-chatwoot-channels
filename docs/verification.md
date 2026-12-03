@@ -96,3 +96,8 @@ Not tested: a process-level variable set by Docker/Dokploy (as opposed to `env.v
 - A turn that times out cannot be cancelled (`dispatchInboundDirectDm` passes no abort signal; `GetReplyOptions.abortSignal` exists but is only reachable through `dispatchChannelInboundTurn`). The plugin counts it as running until it settles and caps running turns at 16, but the model request and any tool calls of such a turn continue to their end. Unit tested only, not live.
 - `[[INTERNAL]]` blocks (split into customer text and a private note) are unit tested only, not run live. The private-note call itself is the one the handoff already uses and was verified live.
 - The channel's `inboundFormattingHints` reach the model: verified live by logging the request the mock model received (it contained `openclaw.delivery_format.v1`, `[[INTERNAL]]` and `[[HANDOFF]]`). The agent database does not store this block, so it cannot be checked there. Whether a real model follows the rules was not tested.
+
+## Answers posted outside the plugin (0.5.6)
+
+Seen in production on 2026-12-02/03: the agent posted its answer with `curl` to the Chatwoot API and ended the turn with `NO_REPLY`, so the plugin saw no reply and handed every such conversation off (about 23 in 24 hours), after the customer had already been answered. Now, before an "agent produced no reply" handoff, the plugin lists the conversation's messages and skips the handoff when a public outgoing message newer than the customer's latest message exists. The delivery hints also tell the agent not to post replies itself and that `NO_REPLY` causes a handoff. Covered by unit tests; not yet verified live.
+

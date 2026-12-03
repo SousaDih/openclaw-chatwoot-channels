@@ -115,6 +115,23 @@ export async function handoff(job, reason, deps) {
     }
     log.info(`chatwoot: conversation ${id} handed to human (${reason})`);
 }
+/**
+ * The id of a public outgoing message posted after the customer's latest message, if any: proof
+ * that the customer got an answer this turn even though none came through the plugin. Message
+ * ids only grow, so comparing ids avoids trusting two servers' clocks. Any failure to look counts
+ * as "no answer", which errs towards a human taking over.
+ */
+async function answeredElsewhere(job, deps) {
+    try {
+        const messages = await deps.client.listMessages(job.conversationId);
+        const found = messages.find((m) => m.id > job.messageId && !m.private && (m.messageType === 1 || m.messageType === "outgoing"));
+        return found?.id;
+    }
+    catch (e) {
+        deps.log.warn(`chatwoot: could not check conversation ${job.conversationId} for replies sent outside the plugin: ${String(e)}`);
+        return undefined;
+    }
+}
 async function processJob(job, deps) {
     const { config, client, log } = deps;
     const id = job.conversationId;
@@ -226,9 +243,16 @@ async function processJob(job, deps) {
         }
         // A turn that ends without sending the customer anything (for example the model stopped after
         // its tool calls, or the runtime's own "no answer" notice was withheld) would leave the
-        // customer waiting in silence. Hand it to a human instead.
-        if (!replied && !handedOff)
-            throw new Error("agent produced no reply");
+        // customer waiting in silence. Hand it to a human instead, unless the customer did get an
+        // answer another way: some agents post through the Chatwoot API or the message tool and then
+        // end the turn with no text. Handing off then would add a second, confusing message.
+        if (!replied && !handedOff) {
+            const other = await answeredElsewhere(job, deps);
+            if (other === undefined)
+                throw new Error("agent produced no reply");
+            log.warn(`chatwoot: agent turn for conversation ${id} ended without a reply, but message ${other} was already sent to the customer ` +
+                `outside the plugin (Chatwoot API or message tool); not handing off. Ask the agent to answer with its reply text instead.`);
+        }
         // Only now has the bot seen them. After a failed turn they stay for the next attempt.
         deps.humanContext.commit(humanKey, humanReplies);
     }

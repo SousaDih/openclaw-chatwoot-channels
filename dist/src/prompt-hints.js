@@ -22,6 +22,8 @@ export function buildFormattingHints(cfg) {
             `To hand this conversation to a human agent, put ${marker} in your reply. It is removed before the message is sent.`,
             `For the human team only (reports, costs, internal notes), wrap it in ${INTERNAL_OPEN} and ${INTERNAL_CLOSE}. It becomes a private note and is never shown to the customer. Always close the tag.`,
             "After using tools, always finish with a text answer for the customer.",
+            "Reply only with your answer text. Never send messages to this conversation yourself (Chatwoot API, curl, scripts or the message tool): that skips these rules and can make the customer get two answers. Tools for labels, assignment or private notes are fine.",
+            "Ending a turn with no text (or NO_REPLY) means nobody answered the customer, and the conversation is handed to a human.",
         ],
     };
 }
