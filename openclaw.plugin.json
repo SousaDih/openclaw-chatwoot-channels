@@ -50,6 +50,21 @@
             "type": "boolean",
             "description": "Allow all customers to share one agent session (not recommended)"
           },
+          "attachments": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Platinum fork: download image and audio attachments before the agent turn",
+            "properties": {
+              "enabled": { "type": "boolean", "description": "Download attachments (default false)" },
+              "allowedHosts": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Hosts files may come from, redirects included (default: the host of baseUrl)"
+              },
+              "maxBytes": { "type": "integer", "minimum": 1, "description": "Larger files are refused (default 8000000)" },
+              "dir": { "type": "string", "description": "Where files are saved (default <stateDir>/anexos)" }
+            }
+          },
           "handoff": {
             "type": "object",
             "additionalProperties": false,

@@ -12,6 +12,7 @@ const job = (id: number, text: string, extra: Partial<InboundJob> = {}): Inbound
   text,
   timestampMs: 1000 + id,
   attachments: [],
+  media: [],
   ...extra,
 });
 
@@ -50,6 +51,17 @@ describe("mergeJobs", () => {
     expect(merged.messageId).toBe(2);
     expect(merged.timestampMs).toBe(1002);
     expect(merged.attachments.map((a) => a.url)).toEqual(["https://x/a.png", "https://x/b.pdf"]);
+  });
+
+  it("merges media and shows the sender's phone line once (Platinum fork)", () => {
+    const tel = "[telefone: +5511911112222]";
+    const merged = mergeJobs([
+      job(1, `${tel}\nfoto`, { phone: "+5511911112222", media: [{ path: "/a/1.ogg", type: "audio/ogg" }] }),
+      job(2, `${tel}\noutra`, { phone: "+5511911112222", media: [{ path: "/a/2.ogg", type: "audio/ogg" }] }),
+    ]);
+    expect(merged.text).toBe(`${tel}\nfoto\noutra`);
+    expect(merged.phone).toBe("+5511911112222");
+    expect(merged.media.map((m) => m.path)).toEqual(["/a/1.ogg", "/a/2.ogg"]);
   });
 });
 

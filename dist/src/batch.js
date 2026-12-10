@@ -1,3 +1,4 @@
+import { phoneLine } from "./webhook.js";
 export const DEFAULT_BATCH_LIMITS = {
     debounceMs: 3000,
     maxWaitMs: 15_000,
@@ -5,15 +6,30 @@ export const DEFAULT_BATCH_LIMITS = {
     maxChars: 12_000,
     maxBatches: 200,
 };
-/** One turn's worth of customer messages as a single job: texts joined in order, the newest message's identity. */
+/**
+ * One turn's worth of customer messages as a single job: texts joined in order, the newest
+ * message's identity. Platinum fork: media is merged too, and the `[telefone: …]` line is kept
+ * only where the phone first appears.
+ */
 export function mergeJobs(jobs) {
     const last = jobs[jobs.length - 1];
     if (jobs.length === 1)
         return last;
+    let shown;
+    const texts = jobs.map((j) => {
+        if (!j.phone)
+            return j.text;
+        const line = phoneLine(j.phone);
+        if (shown === j.phone && j.text.startsWith(line))
+            return j.text.slice(line.length).replace(/^\n/, "");
+        shown = j.phone;
+        return j.text;
+    });
     return {
         ...last,
-        text: jobs.map((j) => j.text).join("\n"),
+        text: texts.filter((t) => t !== "").join("\n"),
         attachments: jobs.flatMap((j) => j.attachments),
+        media: jobs.flatMap((j) => j.media),
     };
 }
 /**

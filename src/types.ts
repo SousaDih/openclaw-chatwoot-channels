@@ -44,6 +44,20 @@ export interface ChatwootChannelConfig {
    * next message, so the bot knows what was said while it was not in charge. Default: true.
    */
   includeHumanReplies?: boolean;
+  /**
+   * Platinum fork: download image and audio attachments before the agent turn. Photos are saved
+   * and named in the text; voice notes go to OpenClaw as media (so `tools.media.audio` can
+   * transcribe them). Off by default.
+   */
+  attachments?: {
+    enabled?: boolean;
+    /** Hosts the files may come from, redirects included. Default: the host of `baseUrl`. */
+    allowedHosts?: string[];
+    /** Larger files are refused. Default 8_000_000. */
+    maxBytes?: number;
+    /** Where files are saved. Default `<stateDir>/anexos`. */
+    dir?: string;
+  };
   handoff?: {
     /** Customer phrases that skip the agent and go straight to a human. */
     keywords?: string[];
@@ -83,12 +97,30 @@ export interface ResolvedChatwootConfig {
   stateDir: string | undefined;
   allowSharedSession: boolean;
   includeHumanReplies: boolean;
+  attachments: ResolvedAttachmentsConfig;
   handoff: ResolvedHandoffConfig;
+}
+
+export interface ResolvedAttachmentsConfig {
+  enabled: boolean;
+  allowedHosts: string[];
+  maxBytes: number;
+  /** Empty only when attachments are off and no `stateDir` is set. */
+  dir: string;
 }
 
 export interface InboundAttachment {
   type: string;
   url: string;
+  /** Local copy, once downloaded (Platinum fork). */
+  path?: string;
+}
+
+/** A downloaded file handed to OpenClaw as turn media (Platinum fork). */
+export interface InboundMedia {
+  path: string;
+  /** MIME type, e.g. `audio/ogg`. */
+  type: string;
 }
 
 /** A customer message that passed every filter and is ready for the agent. */
@@ -99,10 +131,14 @@ export interface InboundJob {
   messageId: number;
   contactId: number | undefined;
   contactName: string;
-  /** Text handed to the agent, including attachment hints. */
+  /** Sender's phone in E.164 (`+5511...`), when Chatwoot knows it (Platinum fork). */
+  phone?: string;
+  /** Text handed to the agent, including the phone line and attachment hints. */
   text: string;
   timestampMs: number;
   attachments: InboundAttachment[];
+  /** Downloaded files OpenClaw receives as media (Platinum fork). Empty unless attachments are on. */
+  media: InboundMedia[];
 }
 
 /** A message a human agent sent to the customer. Never answered; only remembered as context. */

@@ -1,9 +1,11 @@
+import { join } from "node:path";
 export const DEFAULT_WEBHOOK_PATH = "/chatwoot/webhook";
 export const DEFAULT_REPLY_TIMEOUT_MS = 120_000;
 export const DEFAULT_MESSAGE_DEBOUNCE_MS = 3000;
 const MAX_MESSAGE_DEBOUNCE_MS = 30_000;
 export const DEFAULT_REPLAY_WINDOW_SECONDS = 300;
 export const DEFAULT_HANDOFF_MARKER = "[[HANDOFF]]";
+export const DEFAULT_ATTACHMENTS_MAX_BYTES = 8_000_000;
 const STATUSES = ["pending", "open", "resolved", "snoozed"];
 const DEFAULT_HANDOFF_KEYWORDS = [
     "bicara dengan manusia",
@@ -132,6 +134,7 @@ export function resolveChatwootConfig(cfg) {
     if (!Number.isInteger(debounce) || debounce < 0 || debounce > MAX_MESSAGE_DEBOUNCE_MS) {
         throw new ChatwootConfigError(`messageDebounceMs must be a whole number from 0 to ${MAX_MESSAGE_DEBOUNCE_MS}`);
     }
+    const attachments = resolveAttachments(s, baseUrl);
     const marker = s.handoff?.marker ?? DEFAULT_HANDOFF_MARKER;
     if (marker.trim() === "")
         throw new ChatwootConfigError("handoff.marker must not be empty");
@@ -151,6 +154,7 @@ export function resolveChatwootConfig(cfg) {
         stateDir: s.stateDir,
         allowSharedSession: s.allowSharedSession === true,
         includeHumanReplies: s.includeHumanReplies !== false,
+        attachments,
         handoff: {
             keywords: (s.handoff?.keywords ?? DEFAULT_HANDOFF_KEYWORDS).map((k) => k.toLowerCase()),
             marker,
@@ -159,4 +163,22 @@ export function resolveChatwootConfig(cfg) {
             label: s.handoff?.label ?? DEFAULT_HANDOFF_LABEL,
         },
     };
+}
+/** Platinum fork: `attachments` with defaults (off, host of `baseUrl`, 8 MB, `<stateDir>/anexos`). */
+function resolveAttachments(s, baseUrl) {
+    const a = s.attachments ?? {};
+    const enabled = a.enabled === true;
+    const allowedHosts = a.allowedHosts ?? [baseUrl.host];
+    if (!Array.isArray(allowedHosts) || allowedHosts.some((h) => typeof h !== "string" || h.trim() === "")) {
+        throw new ChatwootConfigError("attachments.allowedHosts must be a list of host names");
+    }
+    const maxBytes = a.maxBytes ?? DEFAULT_ATTACHMENTS_MAX_BYTES;
+    if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
+        throw new ChatwootConfigError("attachments.maxBytes must be a positive integer");
+    }
+    const dir = a.dir?.trim() || (s.stateDir ? join(s.stateDir, "anexos") : "");
+    if (enabled && dir === "") {
+        throw new ChatwootConfigError("attachments.dir is required when attachments are enabled and stateDir is not set");
+    }
+    return { enabled, allowedHosts: allowedHosts.map((h) => h.trim().toLowerCase()), maxBytes, dir };
 }

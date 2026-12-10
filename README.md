@@ -1,5 +1,7 @@
 # openclaw-chatwoot-channels
 
+> **Platinum fork** (branch `platinum`): adds attachment download, media to OpenClaw, the sender's phone line and operators' private notes as context. See [Platinum fork](#platinum-fork); everything else is upstream.
+
 An [OpenClaw](https://docs.openclaw.ai) channel plugin for [Chatwoot](https://www.chatwoot.com). A customer writes in a Chatwoot inbox, an OpenClaw agent answers, and when the bot cannot help the conversation is handed to a human agent.
 
 Unlike a webhook-only integration, this is a real two-way channel: OpenClaw owns the session, the agent's replies are delivered back into the same Chatwoot conversation, and the plugin itself takes care of retry and handoff, so the agent does not need Chatwoot tools to answer.
@@ -44,7 +46,7 @@ Berapa lama proses klaimnya?
 ```
 
 - It is part of that message, so it also stays in the session history for later turns. The replies are shown once, and only dropped after the bot's turn succeeded (after a failure they stay for the next attempt).
-- Private notes, attachments and the bot's own messages are not included. Up to 20 replies per conversation, 1500 characters each, kept for 7 days. With `stateDir` set they survive a gateway restart; without it they live in memory.
+- Private notes, attachments and the bot's own messages are not included (Platinum fork: operators' private notes are, see [Platinum fork](#platinum-fork)). Up to 20 replies per conversation, 1500 characters each, kept for 7 days. With `stateDir` set they survive a gateway restart; without it they live in memory.
 - Turn it off with `includeHumanReplies: false`.
 - The plugin recognises its own messages by announcing each text before sending it, because Chatwoot's webhook for a message can reach the gateway before the API response that carries the message id. This matters when the configured token belongs to a human user; with a bot token the sender type already tells them apart.
 
@@ -264,10 +266,48 @@ scripts/restage.sh       # after editing the plugin: copy it in and restart only
 
 Run live against Chatwoot 4.19.1 and OpenClaw 2026.11.3 with a mock model; see [docs/verification.md](docs/verification.md) for exactly what was and was not exercised, and the findings that shaped the code.
 
+## Platinum fork
+
+Fork of upstream `36a174f` (0.5.6) for Platinum Transportes. Upstream behaviour is unchanged unless noted; `attachments` is off by default, so with no new settings the only differences are the phone line and private notes.
+
+### What changed
+
+- **Sender's phone.** When the Chatwoot contact has a `phone_number`, the turn's text starts with `[telefone: +5511911112222]` (E.164; anything that is not 8 to 15 digits is ignored). In a merged burst the line appears once. The job also carries it as `phone`.
+- **Operators' private notes.** A private note written by a human agent (`private: true`, outgoing, `sender.type: "user"`) is no longer ignored: it goes into the human-replies context like a public reply, with the sender shown as `<name> (nota interna)` so the bot knows the customer did not see it. Private notes from a bot, and on incoming messages, are still ignored. The plugin's own private notes (handoff note, `[[INTERNAL]]` notes) are announced like its replies, so with a user token they are not taken for an operator's.
+- **Attachments** (`attachments.enabled: true`). Before the turn, each `image` and `audio` attachment is downloaded (`src/attachments.ts`):
+  - only from `allowedHosts`, redirects included (each hop is checked, at most 3); no token is sent, Chatwoot's attachment URLs are signed;
+  - refused above `maxBytes`, when the response's content type is not `image/*` or `audio/*` as expected, or when the download fails; the text then gets `[anexo recusado: <type>]`;
+  - a photo is saved as `<dir>/<conversationId>/<messageId>-<k>.<ext>` and the URL hint becomes `[anexo: foto k de n — arquivo <path>]`, so the agent can pass the path to a tool;
+  - a voice note is saved as `<dir>/<conversationId>/<messageId>-audio-<k>.<ext>`, adds nothing to the text and goes to OpenClaw as media (below), where `tools.media.audio` can transcribe it;
+  - other kinds (file, video, location) keep the upstream `[Attachment: <type> <url>]` hint;
+  - files older than 24 hours are deleted on every accepted webhook.
+
+```json5
+attachments: {
+  enabled: true,                       // default false
+  allowedHosts: ["chat.example.com"],  // default: the host of baseUrl
+  maxBytes: 8000000,                   // default
+  dir: "/data/.openclaw/media/chatwoot" // default <stateDir>/anexos
+}
+```
+
+### Media fields
+
+`dispatchInboundDirectDm` has no media parameter, so the files travel in its `extraContext`, which it spreads into the message context. The plugin sets one key, `media`: the ordered media facts (`InboundMediaFacts[]`) returned by the SDK's `toInboundMediaFacts` from `openclaw/plugin-sdk/channel-inbound`, built from `{ path, contentType }` with the Chatwoot message id as `messageId` (`kind` is inferred from the MIME type). That is the current, non-deprecated field: the context finalizer reads `ctx.media` and derives everything else from it. The legacy `MediaPath`/`MediaPaths`/`MediaType`/`MediaTypes`/`MediaUrl(s)` fields are deprecated and are not set (`buildChannelInboundMediaPayload`, which produced them, is deprecated too). Checked against OpenClaw 2026.12.4 (the gateway's version: `DispatchInboundDirectDmParams.extraContext`, `MsgContext.media`, `ChannelInboundMediaInput`, `toInboundMediaFacts`) and the 2026.11.3 dev dependency, where the helper has the same signature and the code shows `extraContext` merged into the context and `media` normalized by `finalizeInboundContext`.
+
+**Where to save the files.** OpenClaw's media understanding (audio transcription) only reads local files under its own media roots: its temp dir, `<OpenClaw state>/media`, `<OpenClaw state>/workspace` and a few others; a path elsewhere is skipped as "outside allowed roots". The default `<stateDir>/anexos` is outside them when `stateDir` is, say, `<OpenClaw state>/chatwoot`. Set `dir` under `<OpenClaw state>/media` (as in the example) or the voice notes will not be transcribed.
+
+### Updating the fork
+
+1. `git fetch upstream` and `git rebase upstream/main` on `platinum` (or merge); fix conflicts in `src/webhook.ts`, `src/handler.ts`, `src/batch.ts`, `src/dispatch.ts`, `src/config.ts`, `src/types.ts`.
+2. `npm ci`, then `npm run release:check` (rebuilds `dist/`, typechecks, runs the tests). Commit `dist/` with the source.
+3. If OpenClaw was upgraded, recheck the media fields above against the new `plugin-sdk/channel-inbound` typings.
+4. Install the commit on the gateway as in [Install](#install) and reload the plugin.
+
 ## Not yet done
 
 - Debouncing bursts of customer messages into one turn.
-- Inbound media is passed to the agent as URL hints, not downloaded.
+- Inbound media is passed to the agent as URL hints, not downloaded (upstream; the Platinum fork downloads images and audio, see above).
 - Typing indicators and read receipts.
 - A single plugin instance serves one Chatwoot account.
 

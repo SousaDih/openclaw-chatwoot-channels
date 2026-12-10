@@ -113,7 +113,7 @@ describe("classifyWebhook: human replies", () => {
   it.each([
     ["a bot message", { sender: { id: 3, name: "OpenClaw", type: "agent_bot" } }, "not_incoming"],
     ["an outgoing message with a contact sender", { sender: { id: 3, type: "contact" } }, "not_incoming"],
-    ["a private note", { private: true }, "private_note"],
+    ["a private note from the bot itself", { private: true, sender: { id: 3, name: "OpenClaw", type: "agent_bot" } }, "private_note"],
     ["an empty message", { content: "   " }, "empty"],
     ["another account", { account: { id: 2 } }, "other_account"],
   ])("does not record %s", (_n, over, reason) => {
@@ -132,5 +132,49 @@ describe("classifyWebhook: human replies", () => {
       kind: "ignore",
       reason: "human_replies_disabled",
     });
+  });
+
+  it("records a private note written by an operator, marked as internal", () => {
+    const r = classifyWebhook(humanPayload({ private: true, content: "Motorista avisou que atrasa 30 min." }), cfg);
+    expect(r.kind).toBe("human_reply");
+    if (r.kind === "human_reply") {
+      expect(r.reply.text).toBe("Motorista avisou que atrasa 30 min.");
+      expect(r.reply.senderName).toBe("Winda (nota interna)");
+    }
+  });
+
+  it("ignores a private note on an incoming message", () => {
+    expect(classifyWebhook(payload({ private: true }), cfg)).toEqual({ kind: "ignore", reason: "private_note" });
+  });
+});
+
+describe("classifyWebhook: sender phone (Platinum fork)", () => {
+  const cfg = makeConfig();
+
+  it("puts the sender's phone on the first line of the text", () => {
+    const r = classifyWebhook(payload({ sender: { id: 77, name: "Budi", type: "contact", phone_number: "+5511911112222" } }), cfg);
+    expect(r.kind).toBe("accept");
+    if (r.kind === "accept") {
+      expect(r.job.phone).toBe("+5511911112222");
+      expect(r.job.text).toBe("[telefone: +5511911112222]\nHalo, pesanan saya belum sampai");
+    }
+  });
+
+  it("adds no line when the contact has no phone", () => {
+    const r = classifyWebhook(payload(), cfg);
+    expect(r.kind).toBe("accept");
+    if (r.kind === "accept") {
+      expect(r.job.phone).toBeUndefined();
+      expect(r.job.text).toBe("Halo, pesanan saya belum sampai");
+    }
+  });
+
+  it("ignores a phone that is not a phone number", () => {
+    const r = classifyWebhook(payload({ sender: { id: 77, name: "Budi", type: "contact", phone_number: "abc" } }), cfg);
+    expect(r.kind).toBe("accept");
+    if (r.kind === "accept") {
+      expect(r.job.phone).toBeUndefined();
+      expect(r.job.text).toBe("Halo, pesanan saya belum sampai");
+    }
   });
 });

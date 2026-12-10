@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { describe, expect, it, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleWebhook, type RunAgent } from "../src/handler.js";
+import type { InboundJob } from "../src/types.js";
 import { createActiveTurns } from "../src/active-turns.js";
 import { createMessageBatcher } from "../src/batch.js";
 import { createKeyedQueue } from "../src/queue.js";
@@ -671,6 +675,104 @@ describe("human replies as context", () => {
     const deps = makeDeps(vi.fn(), fakeClient(), makeConfig({ includeHumanReplies: false }));
     const res = handleWebhook(signed(humanPayload()), deps);
     expect(res.body).toEqual({ ok: true, action: "ignored", reason: "human_replies_disabled" });
+    expect(deps.humanContext.peek("1:42")).toEqual([]);
+  });
+});
+
+describe("attachments and phone (Platinum fork)", () => {
+  const OGG = Buffer.from("OggS\0voice");
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9]);
+  const withMedia = () =>
+    payload({
+      id: 4,
+      content: "foto da entrega",
+      sender: { id: 77, name: "Budi", type: "contact", phone_number: "+5511911112222" },
+      conversation: { id: 77, status: "pending", inbox_id: 5 },
+      attachments: [
+        { file_type: "image", data_url: "https://chat.example.com/a.png" },
+        { file_type: "audio", data_url: "https://chat.example.com/v.ogg" },
+      ],
+    });
+  const fakeFetch = vi.fn(async (url: string | URL | Request, _init?: RequestInit) =>
+    String(url).endsWith(".png")
+      ? new Response(PNG, { headers: { "content-type": "image/png" } })
+      : new Response(OGG, { headers: { "content-type": "audio/ogg" } }),
+  );
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "chatwoot-handler-"));
+    fakeFetch.mockClear();
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("keeps the original URL hints when attachments are off", async () => {
+    const jobs: InboundJob[] = [];
+    const runAgent: RunAgent = async (job, deliver) => {
+      jobs.push(job);
+      await deliver({ text: "ok" });
+    };
+    const deps = makeDeps(runAgent);
+    deps.fetchFn = fakeFetch;
+    await handleWebhook(signed(withMedia()), deps).work;
+    expect(jobs[0]!.text).toBe(
+      "[telefone: +5511911112222]\nfoto da entrega\n[Attachment: image https://chat.example.com/a.png]\n[Attachment: audio https://chat.example.com/v.ogg]",
+    );
+    expect(jobs[0]!.media).toEqual([]);
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+
+  it("downloads them before the turn: photo as a file line, voice note as media", async () => {
+    const jobs: InboundJob[] = [];
+    const runAgent: RunAgent = async (job, deliver) => {
+      jobs.push(job);
+      await deliver({ text: "ok" });
+    };
+    const deps = makeDeps(runAgent, fakeClient(), makeConfig({ attachments: { enabled: true, dir } }));
+    deps.fetchFn = fakeFetch;
+    await handleWebhook(signed(withMedia()), deps).work;
+    const photo = join(dir, "77", "4-1.png");
+    expect(jobs[0]!.text).toBe(`[telefone: +5511911112222]\nfoto da entrega\n[anexo: foto 1 de 1 — arquivo ${photo}]`);
+    expect(jobs[0]!.media).toEqual([{ path: join(dir, "77", "4-audio-1.ogg"), type: "audio/ogg" }]);
+    expect(readFileSync(photo)).toEqual(PNG);
+  });
+
+  it("prunes files older than a day on every accepted webhook", async () => {
+    mkdirSync(join(dir, "12"), { recursive: true });
+    const old = join(dir, "12", "1-1.png");
+    writeFileSync(old, PNG);
+    const past = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    utimesSync(old, past, past);
+    const deps = makeDeps(async (_j, deliver) => deliver({ text: "ok" }), fakeClient(), makeConfig({ attachments: { enabled: true, dir } }));
+    deps.fetchFn = fakeFetch;
+    await handleWebhook(signed(payload()), deps).work;
+    await vi.waitFor(() => expect(existsSync(old)).toBe(false));
+  });
+
+  it("shows an operator's private note to the bot as internal context", async () => {
+    const seen: string[] = [];
+    const deps = makeDeps(async (job, deliver) => {
+      seen.push(job.text);
+      await deliver({ text: "ok" });
+    });
+    expect(handleWebhook(signed(humanPayload({ private: true, content: "Cliente VIP, priorizar." })), deps).body.action).toBe("recorded");
+    await handleWebhook(signed(payload({ id: 1, content: "Oi" })), deps).work;
+    expect(seen[0]).toContain("- Winda (nota interna): Cliente VIP, priorizar.");
+  });
+
+  it("does not take its own private notes for an operator's when the token is a user's", async () => {
+    const client = fakeClient();
+    const deps = makeDeps(async () => {
+      throw new Error("model down");
+    }, client);
+    const realSend = client.sendMessage;
+    const echoes: string[] = [];
+    client.sendMessage = async (conversationId, content, opts) => {
+      const res = await realSend(conversationId, content, opts);
+      if (opts?.private) echoes.push(handleWebhook(signed(humanPayload({ id: res.id, private: true, content })), deps).body.reason ?? "");
+      return res;
+    };
+    await handleWebhook(signed(payload({ id: 1 })), deps).work;
+    expect(echoes).toEqual(["own_message"]);
     expect(deps.humanContext.peek("1:42")).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { attachmentHint, downloadAttachments, pruneAttachments } from "./attachments.js";
 import { chunkText } from "./chatwoot-client.js";
 import { formatWithHumanContext } from "./human-context.js";
 import { isTransientDispatchError } from "./failures.js";
@@ -9,6 +10,8 @@ import { classifyWebhook, parseBody, verifySignature } from "./webhook.js";
 const RETRY_DELAYS_MS = [1000, 3000];
 /** Starts every private note made from an [[INTERNAL]] block. */
 const INTERNAL_NOTE_PREFIX = "Catatan dari bot:\n";
+/** Platinum fork: downloaded attachments are kept this long. */
+const ATTACHMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
 function respond(status, action, reason, work) {
     return { status, body: { ok: status < 400, action, ...(reason ? { reason } : {}) }, ...(work ? { work } : {}) };
 }
@@ -68,13 +71,20 @@ export function handleWebhook(req, deps) {
         return respond(200, "duplicate", "delivery");
     if (!deps.dedupe.claim(`msg:${job.accountId}:${job.messageId}`))
         return respond(200, "duplicate", "message");
+    // Platinum fork: downloaded attachments are kept for a day; clearing is cheap and never blocks.
+    if (config.attachments.enabled) {
+        pruneAttachments(config.attachments.dir, ATTACHMENT_RETENTION_MS, nowMs).catch((e) => log.warn(`chatwoot: could not prune old attachments in ${config.attachments.dir}: ${String(e)}`));
+    }
     // Messages from the same customer that arrive close together become one turn, so two quick
     // messages get one answer instead of two. `take` hands the turn everything collected by the
     // time it actually starts. `add` runs inside `schedule` on purpose: the gateway only allows
     // work that was started under `runDetachedWebhookWork`, and the batch's timer, and so the turn
     // that follows it, inherit that context from where it is created.
     const schedule = deps.schedule ?? ((fn) => fn());
-    const work = schedule(() => deps.batcher.add(job, queueKey, (take) => deps.queue.run(queueKey, () => processJob(mergeJobs(take()), deps)).catch(async (e) => {
+    const work = schedule(() => deps.batcher.add(job, queueKey, (take) => deps.queue.run(queueKey, async () => {
+        const jobs = await Promise.all(take().map((j) => withAttachments(j, deps)));
+        await processJob(mergeJobs(jobs), deps);
+    }).catch(async (e) => {
         if (!(e instanceof QueueExpiredError))
             throw e;
         // The turn waited too long and never started, so nobody has answered these messages.
@@ -85,6 +95,26 @@ export function handleWebhook(req, deps) {
         await safeHandoff(expired, "bot was too busy to answer in time", deps);
     }))).catch((e) => log.error(`chatwoot: unhandled error for conversation ${job.conversationId}: ${String(e)}`));
     return respond(200, "accepted", undefined, work);
+}
+/**
+ * Platinum fork: download a job's image and audio attachments before the turn. The URL hints are
+ * replaced by the download's lines (a file path for a photo, nothing for a voice note, which goes
+ * as media, or "[anexo recusado: …]"). Off, or on any unexpected error, the job is unchanged.
+ */
+async function withAttachments(job, deps) {
+    const cfg = deps.config.attachments;
+    if (!cfg.enabled || job.attachments.length === 0)
+        return job;
+    try {
+        const { media, hints } = await downloadAttachments(job.attachments, { allowedHosts: cfg.allowedHosts, maxBytes: cfg.maxBytes, dir: cfg.dir, ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) }, { conversationId: job.conversationId, messageId: job.messageId });
+        const original = new Set(job.attachments.map(attachmentHint));
+        const lines = job.text.split("\n").filter((line) => !original.has(line));
+        return { ...job, text: [...lines, ...hints].filter((l) => l !== "").join("\n"), media: [...job.media, ...media] };
+    }
+    catch (e) {
+        deps.log.warn(`chatwoot: could not download attachments of message ${job.messageId}: ${String(e)}`);
+        return job;
+    }
 }
 export function wantsHuman(text, keywords) {
     const lower = text.toLowerCase();
@@ -102,7 +132,7 @@ export async function handoff(job, reason, deps) {
     if (h.message !== "")
         steps.push(["message", () => sendOwn(deps, id, h.message)]);
     if (h.note !== "")
-        steps.push(["note", () => client.sendMessage(id, h.note.replace("{reason}", reason), { private: true })]);
+        steps.push(["note", () => sendOwnNote(deps, id, h.note.replace("{reason}", reason))]);
     if (h.label !== "")
         steps.push(["label", () => client.addLabels(id, [h.label])]);
     for (const [name, step] of steps) {
@@ -169,7 +199,7 @@ async function processJob(job, deps) {
         if (split.internal.length > 0) {
             try {
                 for (const part of chunkText(`${INTERNAL_NOTE_PREFIX}${split.internal.join("\n\n")}`)) {
-                    await deps.client.sendMessage(id, part, { private: true });
+                    await sendOwnNote(deps, id, part);
                 }
             }
             catch (e) {
@@ -268,6 +298,14 @@ async function processJob(job, deps) {
 async function sendOwn(deps, conversationId, text) {
     deps.ownMessages.expect(conversationId, text);
     deps.ownMessages.add((await deps.client.sendMessage(conversationId, text)).id);
+}
+/**
+ * Platinum fork: same for a private note. Operators' private notes now reach the bot as context,
+ * so with a user token the plugin's own notes must not be taken for an operator's.
+ */
+async function sendOwnNote(deps, conversationId, text) {
+    deps.ownMessages.expect(conversationId, text);
+    deps.ownMessages.add((await deps.client.sendMessage(conversationId, text, { private: true })).id);
 }
 async function safeHandoff(job, reason, deps) {
     try {

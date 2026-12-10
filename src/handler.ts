@@ -1,3 +1,4 @@
+import { attachmentHint, downloadAttachments, pruneAttachments } from "./attachments.js";
 import { chunkText, type ChatwootClient } from "./chatwoot-client.js";
 import type { DedupeStore } from "./dedupe.js";
 import { formatWithHumanContext, type HumanContextStore } from "./human-context.js";
@@ -19,6 +20,9 @@ const RETRY_DELAYS_MS = [1000, 3000];
 /** Starts every private note made from an [[INTERNAL]] block. */
 const INTERNAL_NOTE_PREFIX = "Catatan dari bot:\n";
 
+/** Platinum fork: downloaded attachments are kept this long. */
+const ATTACHMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+
 export interface HandlerDeps {
   config: ResolvedChatwootConfig;
   client: ChatwootClient;
@@ -34,6 +38,8 @@ export interface HandlerDeps {
   ownMessages: OwnMessageTracker;
   runAgent: RunAgent;
   log: Logger;
+  /** Used to download attachments (Platinum fork); tests replace it. */
+  fetchFn?: typeof fetch;
   now?: () => number;
   /** Pause used between retries; tests replace it. */
   sleep?: (ms: number) => Promise<void>;
@@ -117,6 +123,13 @@ export function handleWebhook(req: WebhookRequest, deps: HandlerDeps): WebhookRe
   if (delivery && !deps.dedupe.claim(`delivery:${delivery}`)) return respond(200, "duplicate", "delivery");
   if (!deps.dedupe.claim(`msg:${job.accountId}:${job.messageId}`)) return respond(200, "duplicate", "message");
 
+  // Platinum fork: downloaded attachments are kept for a day; clearing is cheap and never blocks.
+  if (config.attachments.enabled) {
+    pruneAttachments(config.attachments.dir, ATTACHMENT_RETENTION_MS, nowMs).catch((e: unknown) =>
+      log.warn(`chatwoot: could not prune old attachments in ${config.attachments.dir}: ${String(e)}`),
+    );
+  }
+
   // Messages from the same customer that arrive close together become one turn, so two quick
   // messages get one answer instead of two. `take` hands the turn everything collected by the
   // time it actually starts. `add` runs inside `schedule` on purpose: the gateway only allows
@@ -125,7 +138,10 @@ export function handleWebhook(req: WebhookRequest, deps: HandlerDeps): WebhookRe
   const schedule = deps.schedule ?? ((fn: () => Promise<void>) => fn());
   const work = schedule(() =>
     deps.batcher.add(job, queueKey, (take) =>
-      deps.queue.run(queueKey, () => processJob(mergeJobs(take()), deps)).catch(async (e: unknown) => {
+      deps.queue.run(queueKey, async () => {
+        const jobs = await Promise.all(take().map((j) => withAttachments(j, deps)));
+        await processJob(mergeJobs(jobs), deps);
+      }).catch(async (e: unknown) => {
         if (!(e instanceof QueueExpiredError)) throw e;
         // The turn waited too long and never started, so nobody has answered these messages.
         // Leaving the customer in silence is worse than a human taking over; do it once for the
@@ -138,6 +154,29 @@ export function handleWebhook(req: WebhookRequest, deps: HandlerDeps): WebhookRe
   ).catch((e) => log.error(`chatwoot: unhandled error for conversation ${job.conversationId}: ${String(e)}`));
 
   return respond(200, "accepted", undefined, work);
+}
+
+/**
+ * Platinum fork: download a job's image and audio attachments before the turn. The URL hints are
+ * replaced by the download's lines (a file path for a photo, nothing for a voice note, which goes
+ * as media, or "[anexo recusado: …]"). Off, or on any unexpected error, the job is unchanged.
+ */
+async function withAttachments(job: InboundJob, deps: HandlerDeps): Promise<InboundJob> {
+  const cfg = deps.config.attachments;
+  if (!cfg.enabled || job.attachments.length === 0) return job;
+  try {
+    const { media, hints } = await downloadAttachments(
+      job.attachments,
+      { allowedHosts: cfg.allowedHosts, maxBytes: cfg.maxBytes, dir: cfg.dir, ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) },
+      { conversationId: job.conversationId, messageId: job.messageId },
+    );
+    const original = new Set(job.attachments.map(attachmentHint));
+    const lines = job.text.split("\n").filter((line) => !original.has(line));
+    return { ...job, text: [...lines, ...hints].filter((l) => l !== "").join("\n"), media: [...job.media, ...media] };
+  } catch (e) {
+    deps.log.warn(`chatwoot: could not download attachments of message ${job.messageId}: ${String(e)}`);
+    return job;
+  }
 }
 
 export function wantsHuman(text: string, keywords: string[]): boolean {
@@ -157,7 +196,7 @@ export async function handoff(job: InboundJob, reason: string, deps: HandlerDeps
 
   const steps: Array<[string, () => Promise<unknown>]> = [];
   if (h.message !== "") steps.push(["message", () => sendOwn(deps, id, h.message)]);
-  if (h.note !== "") steps.push(["note", () => client.sendMessage(id, h.note.replace("{reason}", reason), { private: true })]);
+  if (h.note !== "") steps.push(["note", () => sendOwnNote(deps, id, h.note.replace("{reason}", reason))]);
   if (h.label !== "") steps.push(["label", () => client.addLabels(id, [h.label])]);
 
   for (const [name, step] of steps) {
@@ -229,7 +268,7 @@ async function processJob(job: InboundJob, deps: HandlerDeps): Promise<void> {
     if (split.internal.length > 0) {
       try {
         for (const part of chunkText(`${INTERNAL_NOTE_PREFIX}${split.internal.join("\n\n")}`)) {
-          await deps.client.sendMessage(id, part, { private: true });
+          await sendOwnNote(deps, id, part);
         }
       } catch (e) {
         log.warn(`chatwoot: could not post the internal note for conversation ${id}: ${String(e)}`);
@@ -331,6 +370,15 @@ async function processJob(job: InboundJob, deps: HandlerDeps): Promise<void> {
 async function sendOwn(deps: HandlerDeps, conversationId: number, text: string): Promise<void> {
   deps.ownMessages.expect(conversationId, text);
   deps.ownMessages.add((await deps.client.sendMessage(conversationId, text)).id);
+}
+
+/**
+ * Platinum fork: same for a private note. Operators' private notes now reach the bot as context,
+ * so with a user token the plugin's own notes must not be taken for an operator's.
+ */
+async function sendOwnNote(deps: HandlerDeps, conversationId: number, text: string): Promise<void> {
+  deps.ownMessages.expect(conversationId, text);
+  deps.ownMessages.add((await deps.client.sendMessage(conversationId, text, { private: true })).id);
 }
 
 async function safeHandoff(job: InboundJob, reason: string, deps: HandlerDeps): Promise<void> {

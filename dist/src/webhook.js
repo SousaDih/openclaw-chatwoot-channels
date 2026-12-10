@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { attachmentHint } from "./attachments.js";
 /** Chatwoot signs `"<timestamp>.<raw body>"` with HMAC-SHA256. */
 export function computeSignature(secret, timestamp, rawBody) {
     return `sha256=${createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex")}`;
@@ -53,12 +54,28 @@ function readAttachments(payload) {
     }
     return out;
 }
+/** Platinum fork: the contact's phone as E.164, or undefined when it does not look like one. */
+function readPhone(sender) {
+    const raw = asString(sender?.["phone_number"]);
+    if (!raw)
+        return undefined;
+    const digits = raw.replace(/[\s().-]/g, "");
+    const m = /^\+?(\d{8,15})$/.exec(digits);
+    return m ? `+${m[1]}` : undefined;
+}
+/** Platinum fork: first line of the turn's text when the sender's phone is known. */
+export function phoneLine(phone) {
+    return `[telefone: ${phone}]`;
+}
 /**
  * Decide what a webhook payload is:
  * - `accept`: a customer message the bot should answer;
  * - `human_reply`: a message a human agent sent, which is only remembered as context;
  * - `ignore`: everything else (bot messages, private notes, other events, wrong status),
  *   so the bot never answers itself or talks over a human.
+ *
+ * Platinum fork: a private note written by a human agent is a `human_reply` too (its sender is
+ * shown as "<name> (nota interna)"), so the bot also knows what the operators noted.
  */
 export function classifyWebhook(payload, cfg) {
     const p = asDict(payload);
@@ -70,10 +87,11 @@ export function classifyWebhook(payload, cfg) {
     const outgoing = isOutgoing(p["message_type"]);
     if (!incoming && !outgoing)
         return { kind: "ignore", reason: "not_incoming" };
-    if (p["private"] === true)
-        return { kind: "ignore", reason: "private_note" };
     const sender = asDict(p["sender"]);
     const senderType = asString(sender?.["type"]);
+    const privateNote = p["private"] === true;
+    if (privateNote && !(outgoing && senderType === "user"))
+        return { kind: "ignore", reason: "private_note" };
     if (incoming && senderType !== undefined && senderType !== "contact") {
         return { kind: "ignore", reason: "sender_not_contact" };
     }
@@ -114,7 +132,7 @@ export function classifyWebhook(payload, cfg) {
                 accountId: cfg.accountId,
                 conversationId,
                 messageId,
-                senderName: asString(sender?.["name"]) ?? "Human agent",
+                senderName: `${asString(sender?.["name"]) ?? "Human agent"}${privateNote ? " (nota interna)" : ""}`,
                 text,
                 timestampMs,
             },
@@ -128,8 +146,9 @@ export function classifyWebhook(payload, cfg) {
     const content = (asString(p["content"]) ?? "").trim();
     if (content === "" && attachments.length === 0)
         return { kind: "ignore", reason: "empty" };
-    const hints = attachments.map((a) => `[Attachment: ${a.type} ${a.url}]`);
-    const text = [content, ...hints].filter((s) => s !== "").join("\n");
+    const phone = readPhone(sender);
+    const hints = attachments.map(attachmentHint);
+    const text = [phone ? phoneLine(phone) : "", content, ...hints].filter((s) => s !== "").join("\n");
     return {
         kind: "accept",
         job: {
@@ -139,9 +158,11 @@ export function classifyWebhook(payload, cfg) {
             messageId,
             contactId: asNumber(sender?.["id"]),
             contactName: asString(sender?.["name"]) ?? "Customer",
+            ...(phone ? { phone } : {}),
             text,
             timestampMs,
             attachments,
+            media: [],
         },
     };
 }
