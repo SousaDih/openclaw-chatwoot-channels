@@ -194,6 +194,20 @@ export function resolveChatwootConfig(cfg: unknown): ResolvedChatwootConfig {
   };
 }
 
+/**
+ * Platinum fork: OpenClaw only reads (and so transcribes) local media under its own media roots,
+ * such as `<OpenClaw state>/media`. Returns a warning when attachments are on and `dir` has no
+ * `media` folder segment, otherwise undefined.
+ */
+export function attachmentsDirWarning(cfg: ResolvedChatwootConfig): string | undefined {
+  const { enabled, dir } = cfg.attachments;
+  if (!enabled || /[\\/]media[\\/]/.test(`${dir}/`)) return undefined;
+  return (
+    `chatwoot: attachments.dir (${dir}) is not under a media folder. OpenClaw only transcribes files under its ` +
+    `media roots (e.g. <OpenClaw state>/media); set attachments.dir to something like <OpenClaw state>/media/chatwoot.`
+  );
+}
+
 /** Platinum fork: `attachments` with defaults (off, host of `baseUrl`, 8 MB, `<stateDir>/anexos`). */
 function resolveAttachments(s: ChatwootChannelConfig, baseUrl: URL): ResolvedChatwootConfig["attachments"] {
   const a = s.attachments ?? {};

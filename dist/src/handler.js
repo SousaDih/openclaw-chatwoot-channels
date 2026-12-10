@@ -12,6 +12,8 @@ const RETRY_DELAYS_MS = [1000, 3000];
 const INTERNAL_NOTE_PREFIX = "Catatan dari bot:\n";
 /** Platinum fork: downloaded attachments are kept this long. */
 const ATTACHMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Platinum fork: text of a turn that is only a voice note. */
+const AUDIO_PLACEHOLDER = "[áudio]";
 function respond(status, action, reason, work) {
     return { status, body: { ok: status < 400, action, ...(reason ? { reason } : {}) }, ...(work ? { work } : {}) };
 }
@@ -109,7 +111,9 @@ async function withAttachments(job, deps) {
         const { media, hints } = await downloadAttachments(job.attachments, { allowedHosts: cfg.allowedHosts, maxBytes: cfg.maxBytes, dir: cfg.dir, ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) }, { conversationId: job.conversationId, messageId: job.messageId });
         const original = new Set(job.attachments.map(attachmentHint));
         const lines = job.text.split("\n").filter((line) => !original.has(line));
-        return { ...job, text: [...lines, ...hints].filter((l) => l !== "").join("\n"), media: [...job.media, ...media] };
+        // A voice note alone would leave the turn with an empty body: give it a placeholder.
+        const text = [...lines, ...hints].filter((l) => l !== "").join("\n") || (media.length > 0 ? AUDIO_PLACEHOLDER : "");
+        return { ...job, text, media: [...job.media, ...media] };
     }
     catch (e) {
         deps.log.warn(`chatwoot: could not download attachments of message ${job.messageId}: ${String(e)}`);

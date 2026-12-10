@@ -278,9 +278,11 @@ Fork of upstream `36a174f` (0.5.6) for Platinum Transportes. Upstream behaviour 
   - only from `allowedHosts`, redirects included (each hop is checked, at most 3); no token is sent, Chatwoot's attachment URLs are signed;
   - refused above `maxBytes`, when the response's content type is not `image/*` or `audio/*` as expected, or when the download fails; the text then gets `[anexo recusado: <type>]`;
   - a photo is saved as `<dir>/<conversationId>/<messageId>-<k>.<ext>` and the URL hint becomes `[anexo: foto k de n — arquivo <path>]`, so the agent can pass the path to a tool;
-  - a voice note is saved as `<dir>/<conversationId>/<messageId>-audio-<k>.<ext>`, adds nothing to the text and goes to OpenClaw as media (below), where `tools.media.audio` can transcribe it;
+  - a voice note is saved as `<dir>/<conversationId>/<messageId>-audio-<k>.<ext>`, adds nothing to the text and goes to OpenClaw as media (below), where `tools.media.audio` can transcribe it; a turn that is only a voice note gets the text `[áudio]` instead of an empty body. (The Platinum spec named audio files `<messageId>-<k>.<ext>` like photos; the `audio-` part keeps photo and audio numbering apart.)
   - other kinds (file, video, location) keep the upstream `[Attachment: <type> <url>]` hint;
-  - files older than 24 hours are deleted on every accepted webhook.
+  - files older than 24 hours are deleted on every accepted webhook. Only the plugin's own files are touched: numeric conversation folders, files named `<messageId>-[audio-]<k>.<ext>`, never symlinks, so `dir` can live inside a media folder other channels share.
+- **Forged markers.** A line of the customer's text that starts with `[telefone:` or `[anexo` is escaped to `\[…`, so a customer cannot fake the phone line or point the agent at an arbitrary file.
+- At start, the plugin warns when `attachments` is on and `dir` is not under a `media` folder (see "Where to save the files").
 
 ```json5
 attachments: {

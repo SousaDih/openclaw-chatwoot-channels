@@ -1,4 +1,4 @@
-import { mkdir, readdir, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { InboundAttachment, InboundMedia } from "./types.js";
 
@@ -188,7 +188,15 @@ export async function downloadAttachments(
   return { media, hints };
 }
 
-/** Deletes files older than `olderThanMs` under `<dir>/<conversationId>/`, and folders left empty. */
+/** Folder names this module creates (`<conversationId>`) and file names it writes. */
+const CONVERSATION_DIR = /^\d+$/;
+const SAVED_FILE = /^\d+-(audio-)?\d+\.[a-z0-9]+$/;
+
+/**
+ * Deletes files older than `olderThanMs` under `<dir>/<conversationId>/`, and folders left empty.
+ * Only what this module writes is touched (numeric folders, `<messageId>-[audio-]<k>.<ext>`
+ * files), and symlinks are skipped, so `dir` can sit inside a media folder other channels share.
+ */
 export async function pruneAttachments(dir: string, olderThanMs: number, now: number = Date.now()): Promise<void> {
   let conversations: string[];
   try {
@@ -198,19 +206,21 @@ export async function pruneAttachments(dir: string, olderThanMs: number, now: nu
   }
   const cutoff = now - olderThanMs;
   for (const c of conversations) {
+    if (!CONVERSATION_DIR.test(c)) continue;
     const folder = join(dir, c);
     let files: string[];
     try {
-      if (!(await stat(folder)).isDirectory()) continue;
+      if (!(await lstat(folder)).isDirectory()) continue; // a symlink is not a directory to lstat
       files = await readdir(folder);
     } catch {
       continue;
     }
     let left = files.length;
     for (const f of files) {
+      if (!SAVED_FILE.test(f)) continue;
       const file = join(folder, f);
       try {
-        const s = await stat(file);
+        const s = await lstat(file);
         if (s.isFile() && s.mtimeMs < cutoff) {
           await unlink(file);
           left--;

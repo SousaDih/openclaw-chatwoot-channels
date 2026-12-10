@@ -736,6 +736,23 @@ describe("attachments and phone (Platinum fork)", () => {
     expect(readFileSync(photo)).toEqual(PNG);
   });
 
+  it("gives a voice note with no text an [áudio] placeholder instead of an empty body", async () => {
+    const jobs: InboundJob[] = [];
+    const deps = makeDeps(
+      async (job, deliver) => {
+        jobs.push(job);
+        await deliver({ text: "ok" });
+      },
+      fakeClient(),
+      makeConfig({ attachments: { enabled: true, dir } }),
+    );
+    deps.fetchFn = fakeFetch;
+    const body = payload({ id: 6, content: "", attachments: [{ file_type: "audio", data_url: "https://chat.example.com/v.ogg" }] });
+    await handleWebhook(signed(body), deps).work;
+    expect(jobs[0]!.text).toBe("[áudio]");
+    expect(jobs[0]!.media).toHaveLength(1);
+  });
+
   it("prunes files older than a day on every accepted webhook", async () => {
     mkdirSync(join(dir, "12"), { recursive: true });
     const old = join(dir, "12", "1-1.png");

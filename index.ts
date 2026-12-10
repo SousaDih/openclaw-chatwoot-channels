@@ -2,7 +2,7 @@ import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
 import { CHANNEL_ID, chatwootPlugin } from "./src/channel.js";
 import { createChatwootClient } from "./src/chatwoot-client.js";
-import { checkSessionIsolation, resolveChatwootConfig } from "./src/config.js";
+import { attachmentsDirWarning, checkSessionIsolation, resolveChatwootConfig } from "./src/config.js";
 import { createDedupeStore } from "./src/dedupe.js";
 import { createHumanContextStore } from "./src/human-context.js";
 import { ownMessages } from "./src/own-messages.js";
@@ -61,6 +61,9 @@ export default defineChannelPluginEntry({
           `keep this on a private network you trust, or switch to https.`,
       );
     }
+
+    const attachmentsWarning = attachmentsDirWarning(config);
+    if (attachmentsWarning) api.logger.warn(attachmentsWarning);
 
     const client = createChatwootClient({
       baseUrl: config.baseUrl,

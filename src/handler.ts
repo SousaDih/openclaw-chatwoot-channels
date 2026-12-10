@@ -23,6 +23,9 @@ const INTERNAL_NOTE_PREFIX = "Catatan dari bot:\n";
 /** Platinum fork: downloaded attachments are kept this long. */
 const ATTACHMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
+/** Platinum fork: text of a turn that is only a voice note. */
+const AUDIO_PLACEHOLDER = "[áudio]";
+
 export interface HandlerDeps {
   config: ResolvedChatwootConfig;
   client: ChatwootClient;
@@ -172,7 +175,9 @@ async function withAttachments(job: InboundJob, deps: HandlerDeps): Promise<Inbo
     );
     const original = new Set(job.attachments.map(attachmentHint));
     const lines = job.text.split("\n").filter((line) => !original.has(line));
-    return { ...job, text: [...lines, ...hints].filter((l) => l !== "").join("\n"), media: [...job.media, ...media] };
+    // A voice note alone would leave the turn with an empty body: give it a placeholder.
+    const text = [...lines, ...hints].filter((l) => l !== "").join("\n") || (media.length > 0 ? AUDIO_PLACEHOLDER : "");
+    return { ...job, text, media: [...job.media, ...media] };
   } catch (e) {
     deps.log.warn(`chatwoot: could not download attachments of message ${job.messageId}: ${String(e)}`);
     return job;

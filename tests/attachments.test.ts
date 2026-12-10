@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { downloadAttachments, pruneAttachments } from "../src/attachments.js";
+import { attachmentsDirWarning } from "../src/config.js";
 import { mediaExtraContext } from "../src/dispatch.js";
 import { makeConfig } from "./helpers.js";
 
@@ -143,6 +144,60 @@ describe("pruneAttachments", () => {
     expect(existsSync(join(dir, "78"))).toBe(false); // an emptied conversation folder goes too
   });
 
+  it("touches only the plugin's own files, never other names or symlinks", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const past = new Date(now - 2 * day);
+    const outside = mkdtempSync(join(tmpdir(), "chatwoot-outside-"));
+    try {
+      const target = join(outside, "9-1.png");
+      writeFileSync(target, PNG);
+      utimesSync(target, past, past);
+      mkdirSync(join(dir, "77"), { recursive: true });
+      mkdirSync(join(dir, "telegram"), { recursive: true });
+      const ours = join(dir, "77", "1-1.png");
+      const ourAudio = join(dir, "77", "1-audio-1.ogg");
+      const foreignName = join(dir, "77", "notes.txt");
+      const foreignDir = join(dir, "telegram", "1-1.png");
+      const topLevel = join(dir, "5-1.png");
+      for (const f of [ours, ourAudio, foreignName, foreignDir, topLevel]) {
+        writeFileSync(f, PNG);
+        utimesSync(f, past, past);
+      }
+      const fileLink = join(dir, "77", "2-1.png");
+      const dirLink = join(dir, "78");
+      // Windows without symlink rights cannot make the file link; a junction always works.
+      const tryLink = (from: string, to: string, type: "file" | "junction") => {
+        try {
+          symlinkSync(from, to, type);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const fileLinked = tryLink(target, fileLink, "file");
+      const dirLinked = tryLink(outside, dirLink, "junction");
+      const outsideOld = join(outside, "1-1.png"); // reachable only through the folder link "78"
+      writeFileSync(outsideOld, PNG);
+      utimesSync(outsideOld, past, past);
+
+      await pruneAttachments(dir, day, now);
+
+      expect(existsSync(ours)).toBe(false);
+      expect(existsSync(ourAudio)).toBe(false);
+      expect(existsSync(foreignName)).toBe(true);
+      expect(existsSync(foreignDir)).toBe(true);
+      expect(existsSync(topLevel)).toBe(true);
+      expect(existsSync(target)).toBe(true);
+      expect(existsSync(outsideOld)).toBe(true);
+      if (fileLinked) expect(lstatSync(fileLink).isSymbolicLink()).toBe(true);
+      if (dirLinked) expect(lstatSync(dirLink).isSymbolicLink()).toBe(true);
+      expect(fileLinked || dirLinked).toBe(true);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("does nothing when the folder does not exist yet", async () => {
     await expect(pruneAttachments(join(dir, "missing"), 1000)).resolves.toBeUndefined();
   });
@@ -189,6 +244,13 @@ describe("attachments config", () => {
   it("takes explicit values", () => {
     const c = makeConfig({ attachments: { enabled: true, allowedHosts: ["files.example.com"], maxBytes: 1000, dir: "/x/anexos" } });
     expect(c.attachments).toEqual({ enabled: true, allowedHosts: ["files.example.com"], maxBytes: 1000, dir: "/x/anexos" });
+  });
+
+  it("warns when the folder is outside an OpenClaw media root", () => {
+    expect(attachmentsDirWarning(makeConfig({ attachments: { enabled: true, dir: "/data/.openclaw/chatwoot/anexos" } }))).toMatch(/media/);
+    expect(attachmentsDirWarning(makeConfig({ attachments: { enabled: true, dir: "/data/.openclaw/media/chatwoot" } }))).toBeUndefined();
+    expect(attachmentsDirWarning(makeConfig({ attachments: { enabled: true, dir: "C:\\oc\\media\\chatwoot" } }))).toBeUndefined();
+    expect(attachmentsDirWarning(makeConfig({ attachments: { dir: "/x/anexos" } }))).toBeUndefined(); // off
   });
 
   it("needs a folder when it is on", () => {

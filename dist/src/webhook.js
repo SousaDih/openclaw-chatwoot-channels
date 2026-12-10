@@ -68,6 +68,17 @@ export function phoneLine(phone) {
     return `[telefone: ${phone}]`;
 }
 /**
+ * Platinum fork: the customer cannot type the plugin's own marker lines. A line of the customer's
+ * text that starts (after spaces) with `[telefone:` or `[anexo` gets its bracket escaped (`\[`), so
+ * it cannot pass for the plugin's phone line or a saved-file line.
+ */
+export function neutralizeMarkers(content) {
+    return content
+        .split("\n")
+        .map((line) => line.replace(/^(\s*)\[(?=telefone:|anexo)/i, "$1\\["))
+        .join("\n");
+}
+/**
  * Decide what a webhook payload is:
  * - `accept`: a customer message the bot should answer;
  * - `human_reply`: a message a human agent sent, which is only remembered as context;
@@ -148,7 +159,7 @@ export function classifyWebhook(payload, cfg) {
         return { kind: "ignore", reason: "empty" };
     const phone = readPhone(sender);
     const hints = attachments.map(attachmentHint);
-    const text = [phone ? phoneLine(phone) : "", content, ...hints].filter((s) => s !== "").join("\n");
+    const text = [phone ? phoneLine(phone) : "", neutralizeMarkers(content), ...hints].filter((s) => s !== "").join("\n");
     return {
         kind: "accept",
         job: {
