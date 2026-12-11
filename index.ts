@@ -99,6 +99,10 @@ export default defineChannelPluginEntry({
         ownMessages,
         runAgent: createRunAgent(api, failures),
         log: api.logger,
+        // Platinum fork: voice notes are transcribed here and go into the turn's text, with the
+        // host's `tools.media.audio` models and credentials.
+        transcribe: async (filePath, mime) =>
+          (await api.runtime.mediaUnderstanding.transcribeAudioFile({ filePath, mime, cfg: api.config, language: "pt" })).text,
         schedule: (work) => runDetachedWebhookWork(work),
       }),
     });

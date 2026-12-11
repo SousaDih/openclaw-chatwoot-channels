@@ -14,6 +14,8 @@ const INTERNAL_NOTE_PREFIX = "Catatan dari bot:\n";
 const ATTACHMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Platinum fork: text of a turn that is only a voice note. */
 const AUDIO_PLACEHOLDER = "[áudio]";
+const AUDIO_UNTRANSCRIBED = "[áudio sem transcrição]";
+const TRANSCRIPT_MAX_CHARS = 2000;
 function respond(status, action, reason, work) {
     return { status, body: { ok: status < 400, action, ...(reason ? { reason } : {}) }, ...(work ? { work } : {}) };
 }
@@ -99,9 +101,31 @@ export function handleWebhook(req, deps) {
     return respond(200, "accepted", undefined, work);
 }
 /**
+ * Platinum fork: one line of text for a voice note. The transcript is what the customer said, so
+ * it gets the same distrust as typed text: folded to one line and with every `[` escaped, so
+ * speech cannot forge the `[telefone: …]` line or an `[anexo: …]` file. Failure or silence gives
+ * `[áudio sem transcrição]`, and the agent asks the customer to type.
+ */
+async function transcriptLine(path, mime, messageId, deps) {
+    let said;
+    try {
+        said = await deps.transcribe(path, mime);
+    }
+    catch (e) {
+        deps.log.warn(`chatwoot: could not transcribe the voice note of message ${messageId}: ${String(e)}`);
+    }
+    let clean = (said ?? "").replace(/\s+/g, " ").trim();
+    if (clean === "")
+        return AUDIO_UNTRANSCRIBED;
+    if (clean.length > TRANSCRIPT_MAX_CHARS)
+        clean = `${clean.slice(0, TRANSCRIPT_MAX_CHARS)}…`;
+    return `${AUDIO_PLACEHOLDER} ${clean.replaceAll("[", "\\[")}`;
+}
+/**
  * Platinum fork: download a job's image and audio attachments before the turn. The URL hints are
- * replaced by the download's lines (a file path for a photo, nothing for a voice note, which goes
- * as media, or "[anexo recusado: …]"). Off, or on any unexpected error, the job is unchanged.
+ * replaced by the download's lines (a file path for a photo, the transcript for a voice note when
+ * `transcribe` is set, otherwise nothing and the voice note goes as media, or "[anexo recusado: …]").
+ * Off, or on any unexpected error, the job is unchanged.
  */
 async function withAttachments(job, deps) {
     const cfg = deps.config.attachments;
@@ -111,9 +135,16 @@ async function withAttachments(job, deps) {
         const { media, hints } = await downloadAttachments(job.attachments, { allowedHosts: cfg.allowedHosts, maxBytes: cfg.maxBytes, dir: cfg.dir, ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}) }, { conversationId: job.conversationId, messageId: job.messageId });
         const original = new Set(job.attachments.map(attachmentHint));
         const lines = job.text.split("\n").filter((line) => !original.has(line));
+        let rest = media;
+        const spoken = [];
+        if (deps.transcribe && media.length > 0) {
+            for (const m of media)
+                spoken.push(await transcriptLine(m.path, m.type, job.messageId, deps));
+            rest = [];
+        }
         // A voice note alone would leave the turn with an empty body: give it a placeholder.
-        const text = [...lines, ...hints].filter((l) => l !== "").join("\n") || (media.length > 0 ? AUDIO_PLACEHOLDER : "");
-        return { ...job, text, media: [...job.media, ...media] };
+        const text = [...lines, ...hints, ...spoken].filter((l) => l !== "").join("\n") || (rest.length > 0 ? AUDIO_PLACEHOLDER : "");
+        return { ...job, text, media: [...job.media, ...rest] };
     }
     catch (e) {
         deps.log.warn(`chatwoot: could not download attachments of message ${job.messageId}: ${String(e)}`);

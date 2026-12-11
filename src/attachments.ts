@@ -11,7 +11,7 @@ import type { InboundAttachment, InboundMedia } from "./types.js";
  *   No token is sent: Chatwoot's attachment URLs are signed.
  * - Photos are saved as `<dir>/<conversationId>/<messageId>-<k>.<ext>` and named in the text,
  *   so the agent can hand the path to a tool. Voice notes are saved as
- *   `<messageId>-audio-<k>.<ext>` and returned as media only (OpenClaw transcribes them).
+ *   `<messageId>-audio-<k>.<ext>` and returned as media; the handler transcribes them.
  * - Sets `path` on each attachment of `list` that was saved.
  */
 export interface DownloadOptions {
